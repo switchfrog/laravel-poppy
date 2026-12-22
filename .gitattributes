@@ -1,0 +1,8 @@
+/.github export-ignore
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/php_tests export-ignore
+/phpstan.neon export-ignore
+/phpunit.xml.dist export-ignore
+/context7.json export-ignore
+/RELEASE.md export-ignore

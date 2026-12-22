@@ -1,0 +1,52 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: laravel-poppy-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    env:
+      POPPY_CONFIG_VECTORS: conformance/vectors/config-vectors.json
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        php: ["8.2", "8.3", "8.4"]
+        testbench: [9, 10, 11]
+        exclude:
+          - php: "8.2"
+            testbench: 11
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: switchfrog/poppy-conformance
+          ref: 77d130fb6f9999b16e0c08deb1dc1faaf794c56d
+          path: conformance
+          persist-credentials: false
+          sparse-checkout: vectors
+      - uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          tools: composer:v2
+      - run: composer validate --strict
+      - name: Allow the EOL framework only in Laravel 11 compatibility tests
+        if: matrix.testbench == 9
+        run: |
+          composer config --json policy.advisories.ignore '{"laravel/framework":{"on-audit":false,"reason":"Isolated Laravel 11 compatibility tests only"}}'
+      - run: composer update --with "orchestra/testbench:^${{ matrix.testbench }}" --no-interaction --no-progress --no-scripts --no-plugins
+      - run: composer test -- --fail-on-skipped
+      - run: composer analyse
