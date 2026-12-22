@@ -1,20 +1,34 @@
-# Laravel Poppy
+# laravel-poppy
+
+Publish [Personal Agent Protocol (Poppy 1.0)](https://personalagentprotocol.org/docs/1.0/spec.md) discovery from a Laravel app so personal AI agents can find your site, APIs, and OAuth server. It registers `/.well-known/poppy.json` and `/.well-known/oauth-protected-resource` for optional [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728) OAuth metadata.
+
+Dropping a static `public/.well-known/poppy.json` file leaves two gaps: Forge, Vapor, or staging preview hosts end up advertising your production domain, and `/.well-known/oauth-protected-resource` stays unhandled so an SPA fallback returns `200 text/html` where agents expect a JSON `404`. `laravel-poppy` checks the incoming `Host` header on both routes and serves discovery only on hosts you explicitly allow.
+
+Supports Laravel 11 and 12 on PHP 8.2+, and Laravel 13 on PHP 8.3+.
+
+## Install and quick start
 
 ```sh
 composer require switchfrog/laravel-poppy
 ```
 
-Laravel discovers the provider automatically. Set the public name and host in your deployment environment:
+Add your allowed host to `.env` (`POPPY_NAME` falls back to `APP_NAME` when omitted):
 
 ```dotenv
 POPPY_NAME="Shop"
 POPPY_HOSTS=shop.example.com
 ```
 
-Deploy at the origin root over HTTPS. If using caches, run `php artisan config:cache && php artisan route:cache` in that order.
+If `POPPY_HOSTS` isn't set yet, both endpoints return `404` rather than throwing on boot.
+
+### Testing locally
+
+Herd and Valet `.test` domains work out of the box—set `POPPY_HOSTS=shop.test` in your local `.env` and open `http://shop.test/.well-known/poppy.json`.
+
+Under `php artisan serve`, bare `localhost` won't match because Poppy requires a dotted domain or canonical IPv4 address. Set `POPPY_HOSTS=127.0.0.1:8000` in your local `.env`, or pass your production `Host` header to `curl`:
 
 ```sh
-curl -i https://shop.example.com/.well-known/poppy.json
+curl -H 'Host: shop.example.com' http://127.0.0.1:8000/.well-known/poppy.json
 ```
 
 ```json
@@ -25,94 +39,173 @@ curl -i https://shop.example.com/.well-known/poppy.json
 }
 ```
 
-This tells a Personal Agent it can browse as a signed-out visitor. The package publishes [Poppy 1.0 discovery](https://personalagentprotocol.org/docs/1.0/spec.md) and optional [OAuth protected resource metadata](https://www.rfc-editor.org/rfc/rfc9728). It doesn't detect agents, verify sessions, implement sign-in or make outbound calls. No account, database or browser script required.
+`web: {}` advertises ordinary signed-out web browsing. `/.well-known/oauth-protected-resource` returns `404` until you configure `oauth`.
 
-Requires Laravel 11 or 12 with PHP 8.2+, or Laravel 13 with PHP 8.3+. Prefer a maintained Laravel release; Laravel 11 no longer receives security fixes.
+## Configuration
 
-## Options
+Basic guest web discovery needs only `.env` variables:
 
-| Setting | Default | Purpose |
+| `.env` variable | Default | Description |
 | --- | --- | --- |
-| `POPPY_NAME` | Existing `APP_NAME` | Public company name. Leave your application's name and session cookie settings unchanged. |
-| `POPPY_HOSTS` | None | Allowed hosts. Quote lists with spaces, e.g. `"shop.example.com, www.example.com"`. |
-| `POPPY_ENABLED` | `true` | Use literal `true` or `false`; other values fail closed. |
-| `manage_oauth_route` | `true` | Supply metadata only if the application has no exact GET route. |
-| `web` | Guest browsing | Configure browser join or request API-only access. |
-| `oauth`, `apis`, `agent`, `tasks`, `extensions`, `supported_versions` | Omitted | Public services you already provide, configured in PHP below. |
+| `POPPY_NAME` | `APP_NAME` | Public organization display name. |
+| `POPPY_HOSTS` | *unset* | Comma-separated allowed hosts, e.g. `"shop.example.com, www.shop.example.com"`. |
+| `POPPY_ENABLED` | `true` | Set `false` to disable both routes at runtime. |
 
-## Routing and hosts
-
-- `POPPY_HOSTS` is an exact, comma-separated list, for example `shop.example.com,www.example.com,shop.example.com:8443`. No scheme, wildcard, trailing dot or default port. Use dotted ASCII hosts or canonical IPv4 addresses. Each response names the matching host. Missing or invalid configuration and `POPPY_ENABLED=false` leave both routes in place but return JSON 404 with `Cache-Control: no-store`, rather than a fallback HTML page.
-- Both routes handle GET and HEAD outside the web and API middleware groups. Other Laravel router verbs get 405 with `Allow: GET, HEAD`. Use Laravel’s `Route::fallback` for SPA pages, not a greedy catch-all or static file that intercepts these paths. Laravel's global middleware, your server and your proxy can still reject requests first.
-- Forward the original Host, including any non-default port. Forwarded host headers do not select an organization. Cache successful responses by host and path for up to one hour (`Vary: Host`). Responses with an attached session are private and uncacheable. Never cache a response containing `Set-Cookie` at a shared proxy. Purge caches and reload long-running workers after changes.
-- Without an issuer, `/.well-known/oauth-protected-resource` returns the same JSON 404. An exact GET route already registered by the app or Laravel MCP takes precedence, including its own access and cache policies. To leave the route entirely to your app, set `manage_oauth_route` to `false` and run `php artisan config:cache && php artisan route:cache`. Sanctum and Passport routes are separate; installing either does not make an issuer Poppy-compatible.
-
-## Publish additional capabilities
+Publish `config/poppy.php` when you want to advertise APIs, OAuth, browser sessions, or extensions:
 
 ```sh
 php artisan vendor:publish --tag=poppy-config
 ```
 
-Add only the entries you already support to the returned array in `config/poppy.php`. All values are public. Keep the environment-driven defaults for hosts and enablement. You can replace the organization name and add an HTTPS `logo_uri`.
+By default, the package config reads `POPPY_HOSTS` and `POPPY_NAME` from `.env`. Once published, you can edit `config/poppy.php` directly:
 
 ```php
-'oauth' => [
-    'issuer' => 'https://auth.example.com',
-    'scopes_supported' => ['orders:read'],
-    'scopes' => ['orders:read' => 'View order history'],
-    'scope_hints' => [
-        'orders:read' => ['changes' => 'none', 'personal_data' => true],
+<?php
+
+declare(strict_types=1);
+
+return [
+    'enabled' => env('POPPY_ENABLED', true),
+    'manage_oauth_route' => true,
+
+    // Optional; defaults to [organization.domain]. When serving multiple domains,
+    // each response rewrites organization.domain and OAuth resource to the matched host:
+    // 'hosts' => ['shop.example.com', 'www.shop.example.com'],
+
+    'organization' => [
+        'name' => env('POPPY_NAME', env('APP_NAME')),
+        'domain' => 'shop.example.com',
+        'logo_uri' => 'https://shop.example.com/logo.png',
     ],
-],
-'apis' => [
-    ['type' => 'openapi', 'url' => 'https://shop.example.com/openapi.json', 'description' => 'Orders'],
-    ['type' => 'mcp', 'url' => 'https://shop.example.com/mcp', 'description' => 'Search products'],
-],
+
+    'web' => [
+        'browser_session_endpoint' => 'https://shop.example.com/join',
+        // 'unscoped' => true, // browser sign-in grants full account access
+        // 'disabled' => true, // API/agent-only; requires apis or agent and no browser_session_endpoint
+    ],
+
+    'apis' => [
+        ['type' => 'openapi', 'url' => 'https://shop.example.com/openapi.json', 'description' => 'Orders'],
+        ['type' => 'mcp', 'url' => 'https://shop.example.com/mcp', 'description' => 'Search products'],
+    ],
+
+    'oauth' => [
+        'issuer' => 'https://auth.example.com',
+        'scopes_supported' => ['orders:read', 'poppy:browser-sign-in'],
+        'scopes' => [
+            'orders:read' => 'View order history',
+            'poppy:browser-sign-in' => 'Browse signed in with the access you approve',
+        ],
+        'scope_hints' => [
+            'orders:read' => ['changes' => 'none', 'personal_data' => true],
+        ],
+        // 'disabled' => true, // keeps issuer metadata live on both routes while pausing sign-in
+    ],
+];
+```
+
+`oauth` feeds both discovery endpoints: `scopes_supported` populates RFC 9728 `oauth-protected-resource` (omit it if agents should read supported scopes from your OAuth issuer's own metadata), and `issuer`, `scopes`, and `scope_hints` populate `auth` inside `poppy.json`:
+
+```jsonc
+// GET /.well-known/oauth-protected-resource -> 200
+{
+  "resource": "https://shop.example.com",
+  "authorization_servers": ["https://auth.example.com"],
+  "scopes_supported": ["orders:read", "poppy:browser-sign-in"]
+}
+
+// GET /.well-known/poppy.json -> 200
+{
+  "protocol_version": "1.0",
+  "organization": {
+    "name": "Shop",
+    "domain": "shop.example.com",
+    "logo_uri": "https://shop.example.com/logo.png"
+  },
+  "web": {
+    "browser_session_endpoint": "https://shop.example.com/join"
+  },
+  // ...apis, plus:
+  "auth": {
+    "issuer": "https://auth.example.com",
+    "scopes": {
+      "orders:read": "View order history",
+      "poppy:browser-sign-in": "Browse signed in with the access you approve"
+    },
+    "scope_hints": {
+      "orders:read": { "changes": "none", "personal_data": true }
+    }
+  }
+}
+```
+
+### Optional Poppy 1.0 fields and config tests
+
+`config/poppy.php` also accepts `agent`, `tasks`, `extensions`, and `supported_versions`. Omit unused optional keys rather than setting them to `null`:
+
+```php
 'agent' => [
     'protocols' => [[
         'type' => 'poppy',
         'endpoint' => 'https://shop.example.com/chat',
         'description' => 'Ask about an order',
-        'access' => 'signed_in',
+        'access' => 'signed_in', // or 'session'
     ]],
 ],
-'tasks' => ['endpoint' => 'https://shop.example.com/tasks'],
+'tasks' => [
+    'endpoint' => 'https://shop.example.com/tasks',
+],
 'extensions' => [
-    'shop.example.com/gift-wrap' => [['version' => '1']],
+    'shop.example.com/gift-wrap' => [['version' => '1', 'endpoint' => 'https://shop.example.com/wrap']],
+],
+// Single-host configs only; Poppy requires version URLs to live on the exact discovery host:
+'supported_versions' => [
+    '0.4' => 'https://shop.example.com/poppy-0.4.json',
 ],
 ```
 
-`oauth` becomes `auth` in discovery. The protected resource document names the serving HTTPS origin (no trailing slash), lists the issuer in `authorization_servers` and includes `scopes_supported` only when nonempty. The issuer must list **every** serving origin in its own `protected_resources` metadata. Use the exact issuer identifier without a query, fragment or explicit `:443`. Setting `oauth.disabled` to true keeps issuer discovery but rules out `signed_in` access and mediated sign-in.
-
-Use lowercase `https://` throughout, without userinfo or explicit `:443`. Punycode hosts need `idn_to_ascii` support. Keep MCP URLs fragment-free. Custom extension names start with a domain you control. The package checks the extension envelope, not arbitrary vendor payloads. For a single host, optional `supported_versions` maps other versions to same-host HTTPS document URLs; serve those documents separately.
-
-### Browser join
-
-Replace `web` with `['disabled' => true]` to request API or Company Agent access only. Supply at least one of those channels. To advertise an existing browser join endpoint instead:
+The service provider doesn't validate `config('poppy')` on boot, so a bad edit won't 500 the rest of your app—the two `.well-known` routes just return `404`. Drop a one-line test into your test suite so CI catches typos early (`Discovery::fromConfig` throws `InvalidArgumentException`):
 
 ```php
-'web' => [
-    'browser_session_endpoint' => 'https://shop.example.com/join',
-    'unscoped' => true,
-],
+public function test_poppy_config_is_valid(): void
+{
+    $this->assertInstanceOf(
+        \Switchfrog\Poppy\Discovery::class,
+        \Switchfrog\Poppy\Discovery::fromConfig(config('poppy')),
+    );
+}
 ```
 
-The endpoint cannot contain a query or fragment. A company offering sign-in with browser join must support `poppy:browser-sign-in`. Set `unscoped` to true **only** when this grants full account access; describe that consequence and obtain approval as required by [§6](https://personalagentprotocol.org/docs/1.0/spec#web-browsing). This package does not create join endpoints or cookies.
+## Routing, proxies, and caching
 
-## Troubleshooting
+Both routes run outside Laravel's `web` and `api` middleware groups. If you serve an SPA frontend from Laravel, use `Route::fallback(...)` rather than a greedy `Route::get('{any}', ...)` wildcard that swallows `/.well-known/*`.
 
-For local testing, start `php artisan serve` and send the public Host explicitly:
+### Route coexistence and route caching
+
+If your app already registers an exact `GET .well-known/oauth-protected-resource` route during boot—for instance via Laravel MCP—`laravel-poppy` leaves that endpoint alone. You can also opt out explicitly by setting `'manage_oauth_route' => false` in `config/poppy.php`.
+
+When caching config and routes during deployment, run `config:cache` first so route registration sees your cached `poppy.manage_oauth_route` value:
 
 ```sh
-curl -i -H 'Host: shop.example.com' http://127.0.0.1:8000/.well-known/poppy.json
+php artisan config:cache && php artisan route:cache
 ```
 
-HTML instead of JSON? Check `php artisan route:list --path=.well-known` and proxy rewrites. For a JSON 404, check the name and host, use literal booleans, omit unset optional keys rather than passing null, and rebuild both caches. To diagnose configuration before deploying, call `Switchfrog\Poppy\Discovery::fromConfig(config('poppy'))` in Tinker; invalid settings throw instead of being served.
+### Proxies and CDNs
 
-## Verify
+Make sure your reverse proxy preserves the incoming `Host` header, including any non-default port. `X-Forwarded-Host` is ignored even when Laravel's `TrustProxies` middleware is active.
 
-Run `composer install`, point `POPPY_CONFIG_VECTORS` at [config-vectors.json](https://github.com/switchfrog/poppy-conformance/blob/77d130fb6f9999b16e0c08deb1dc1faaf794c56d/vectors/config-vectors.json), then run `composer test -- --fail-on-skipped` and `composer analyse`.
+`200` responses send `Vary: Host` and `Cache-Control: public, max-age=3600`, or `private, no-store` if global middleware attached a session to the request. Include `Host` in your CDN cache key, and purge edge caches after config changes (plus reload Octane workers if you run Octane).
 
-Test the running site using [poppy-conformance](https://github.com/switchfrog/poppy-conformance) and the [official validator](https://github.com/personal-agent-protocol/personal-agent-protocol/tree/1eef4ecc98c8f6e3b7199e644a1dc8e9a95c293e/kit/company/validate). Only test hosts you control.
+## Running the tests
 
-MIT licensed.
+```sh
+composer install
+composer test
+composer analyse
+```
+
+Point `POPPY_CONFIG_VECTORS` at `vectors/config-vectors.json` from [`poppy-conformance`](https://github.com/switchfrog/poppy-conformance) and run `composer test -- --fail-on-skipped` to include the shared validation vectors.
+
+## License
+
+[MIT](LICENSE)
