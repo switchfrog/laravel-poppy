@@ -1,6 +1,6 @@
 {
   "$schema": "https://context7.com/schema/context7.json",
   "projectTitle": "Laravel Poppy",
-  "description": "Publish Poppy discovery and OAuth protected resource metadata from Laravel.",
+  "description": "Serve Personal Agent Protocol (Poppy 1.0) discovery and RFC 9728 OAuth protected resource metadata with Laravel.",
   "excludeFolders": ["php_tests", ".github", "vendor"]
 }

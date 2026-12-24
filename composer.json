@@ -1,9 +1,11 @@
 {
   "name": "switchfrog/laravel-poppy",
-  "description": "Publish Poppy discovery and OAuth protected resource metadata from Laravel.",
+  "description": "Serve Personal Agent Protocol (Poppy 1.0) discovery and RFC 9728 OAuth protected resource metadata from Laravel.",
   "keywords": [
     "laravel",
     "poppy",
+    "poppy.json",
+    "agent-discovery",
     "personal-agent-protocol",
     "discovery",
     "oauth",

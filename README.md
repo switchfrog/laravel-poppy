@@ -41,6 +41,12 @@ curl -H 'Host: shop.example.com' http://127.0.0.1:8000/.well-known/poppy.json
 
 `web: {}` advertises ordinary signed-out web browsing. `/.well-known/oauth-protected-resource` returns `404` until you configure `oauth`.
 
+To verify host isolation, `HEAD` responses, and `404` headers against `php artisan serve`, run [`poppy-conformance`](https://github.com/switchfrog/poppy-conformance) (Node.js 22.18+):
+
+```sh
+npx poppy-conformance --url http://127.0.0.1:8000 --host shop.example.com
+```
+
 ## Configuration
 
 Basic guest web discovery needs only `.env` variables:
@@ -62,6 +68,7 @@ By default, the package config reads `POPPY_HOSTS` and `POPPY_NAME` from `.env`.
 ```php
 <?php
 
+// config/poppy.php
 declare(strict_types=1);
 
 return [
@@ -144,35 +151,57 @@ return [
 `config/poppy.php` also accepts `agent`, `tasks`, `extensions`, and `supported_versions`. Omit unused optional keys rather than setting them to `null`:
 
 ```php
-'agent' => [
-    'protocols' => [[
-        'type' => 'poppy',
-        'endpoint' => 'https://shop.example.com/chat',
-        'description' => 'Ask about an order',
-        'access' => 'signed_in', // or 'session'
-    ]],
-],
-'tasks' => [
-    'endpoint' => 'https://shop.example.com/tasks',
-],
-'extensions' => [
-    'shop.example.com/gift-wrap' => [['version' => '1', 'endpoint' => 'https://shop.example.com/wrap']],
-],
-// Single-host configs only; Poppy requires version URLs to live on the exact discovery host:
-'supported_versions' => [
-    '0.4' => 'https://shop.example.com/poppy-0.4.json',
-],
+<?php
+
+// config/poppy.php
+declare(strict_types=1);
+
+return [
+    'organization' => [
+        'name' => env('POPPY_NAME', env('APP_NAME')),
+        'domain' => 'shop.example.com',
+    ],
+    'oauth' => [
+        'issuer' => 'https://auth.example.com',
+    ],
+    'agent' => [
+        'protocols' => [[
+            'type' => 'poppy',
+            'endpoint' => 'https://shop.example.com/chat',
+            'description' => 'Ask about an order',
+            'access' => 'signed_in', // or 'session' (default; does not require oauth)
+        ]],
+    ],
+    'tasks' => [
+        'endpoint' => 'https://shop.example.com/tasks',
+    ],
+    'extensions' => [
+        'shop.example.com/gift-wrap' => [['version' => '1', 'endpoint' => 'https://shop.example.com/wrap']],
+    ],
+    // Single-host configs only; Poppy requires version URLs to live on the exact discovery host:
+    'supported_versions' => [
+        '0.4' => 'https://shop.example.com/poppy-0.4.json',
+    ],
+];
 ```
 
-The service provider doesn't validate `config('poppy')` on boot, so a bad edit won't 500 the rest of your app—the two `.well-known` routes just return `404`. Drop a one-line test into your test suite so CI catches typos early (`Discovery::fromConfig` throws `InvalidArgumentException`):
+The service provider doesn't validate `config('poppy')` on boot, so a bad edit won't 500 the rest of your app—the two `.well-known` routes just return `404`. Add a config test so CI catches typos early (`Discovery::fromConfig` throws `InvalidArgumentException`):
 
 ```php
-public function test_poppy_config_is_valid(): void
+<?php
+
+// tests/Feature/PoppyConfigTest.php
+namespace Tests\Feature;
+
+use Switchfrog\Poppy\Discovery;
+use Tests\TestCase;
+
+final class PoppyConfigTest extends TestCase
 {
-    $this->assertInstanceOf(
-        \Switchfrog\Poppy\Discovery::class,
-        \Switchfrog\Poppy\Discovery::fromConfig(config('poppy')),
-    );
+    public function test_poppy_config_is_valid(): void
+    {
+        $this->assertInstanceOf(Discovery::class, Discovery::fromConfig(config('poppy')));
+    }
 }
 ```
 
